@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Neurobots · Sala do investidor</title>
+<style>
+  :root { --tinta:#1d2430; --suave:#6b7380; --linha:#e3e6eb; --fundo:#f5f6f8; --acento:#7a1f2b; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--tinta); background:var(--fundo); }
+  #entrar { min-height:100%; display:flex; align-items:center; justify-content:center; padding:24px; }
+  .cartao { background:#fff; border:1px solid var(--linha); border-radius:12px; padding:32px 28px; width:100%; max-width:360px; box-shadow:0 8px 30px rgba(20,30,50,.06); }
+  .cartao h1 { font-size:20px; margin:0 0 4px; }
+  .cartao p.sub { margin:0 0 22px; color:var(--suave); font-size:14px; }
+  label { display:block; font-size:13px; font-weight:600; margin:14px 0 6px; }
+  input { width:100%; padding:11px 12px; font-size:15px; border:1px solid var(--linha); border-radius:8px; background:#fff; color:var(--tinta); }
+  input:focus { outline:2px solid #c9ced6; border-color:#9aa3af; }
+  button.prim { margin-top:22px; width:100%; padding:12px; font-size:15px; font-weight:600; border:0; border-radius:8px; background:var(--tinta); color:#fff; cursor:pointer; }
+  button.prim[disabled] { opacity:.6; cursor:wait; }
+  #erro { color:#b42318; font-size:13px; min-height:18px; margin-top:12px; }
+  .conf { margin-top:18px; font-size:12px; color:var(--suave); line-height:1.4; }
+  .tarja { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.06em; color:#fff; background:#c62828; padding:3px 8px; border-radius:4px; margin-bottom:14px; }
+  #sala { display:none; position:fixed; inset:0; }
+  #sala iframe { border:0; width:100%; height:100%; display:block; background:#fff; }
+  #barra { position:fixed; left:12px; bottom:12px; z-index:10; display:none; gap:8px; }
+  #barra button { font-size:12px; padding:6px 10px; border-radius:6px; border:1px solid var(--linha); background:rgba(255,255,255,.92); color:var(--tinta); cursor:pointer; }
+  #painel { display:none; position:fixed; inset:0; background:var(--fundo); overflow:auto; padding:20px; z-index:20; }
+  #painel h2 { font-size:18px; margin:0 0 12px; }
+  #painel table { border-collapse:collapse; width:100%; background:#fff; font-size:13px; margin-bottom:24px; }
+  #painel th, #painel td { border-bottom:1px solid var(--linha); padding:6px 8px; text-align:left; vertical-align:top; }
+  #painel th { background:#eef0f3; position:sticky; top:0; }
+  #painel .topo { display:flex; gap:8px; align-items:center; margin-bottom:16px; flex-wrap:wrap; }
+  #painel .topo button, #painel .topo select { font-size:13px; padding:6px 10px; border-radius:6px; border:1px solid var(--linha); background:#fff; cursor:pointer; }
+</style>
+</head>
+<body>
+<div id="entrar">
+  <form class="cartao" id="form" autocomplete="on">
+    <span class="tarja">CONFIDENCIAL</span>
+    <h1>Sala do investidor</h1>
+    <p class="sub">Neurobots · acesso restrito a convidados</p>
+    <label for="login">Usuário</label>
+    <input id="login" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <label for="senha">Senha</label>
+    <input id="senha" name="password" type="password" autocomplete="current-password" required>
+    <button class="prim" id="btn" type="submit">Entrar</button>
+    <div id="erro" role="alert"></div>
+    <div class="conf">Conteúdo confidencial. O acesso é pessoal e fica registrado. A sessão termina ao fechar a aba ou após 30 minutos sem uso.</div>
+  </form>
+</div>
+<div id="sala"><iframe id="quadro" title="Sala do investidor"></iframe></div>
+<div id="barra"><button id="sair" type="button">Sair</button><button id="verlog" type="button" style="display:none">Acessos</button></div>
+<div id="painel">
+  <div class="topo">
+    <h2 style="margin:0">Acessos à sala</h2>
+    <select id="filtro"><option value="">Todos</option></select>
+    <button id="atualizar" type="button">Atualizar</button>
+    <button id="csv" type="button">Baixar CSV</button>
+    <button id="fechar" type="button">Voltar à sala</button>
+  </div>
+  <h2>Resumo por pessoa</h2>
+  <table id="resumo"></table>
+  <h2>Eventos (últimos 2.000)</h2>
+  <table id="eventos"></table>
+</div>
+<script>
+(() => {
+  const URL_SB = "https://yznsvfjjyvctlzrgyytv.supabase.co";
+  const CHAVE = "sb_publishable_kU2QuzdT12jwtHnZ6qNN-A__SDo2_EX";
+  const DOMINIO = "@sala.neurobots.invalid";
+  const INATIVIDADE_MS = 30 * 60 * 1000;
+  const $ = (id) => document.getElementById(id);
+
+  let sessao = null;            // {access_token, refresh_token, expires_at, login, admin}
+  let fila = [];
+  let abaAtual = null, abaDesde = Date.now();
+  let ultimoUso = Date.now();
+  const idSessao = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
+
+  function guardar() { if (sessao) sessionStorage.setItem("sala_sessao", JSON.stringify(sessao)); else sessionStorage.removeItem("sala_sessao"); }
+
+  async function auth(tipo, corpo) {
+    const r = await fetch(`${URL_SB}/auth/v1/token?grant_type=${tipo}`, {
+      method: "POST", headers: { apikey: CHAVE, "Content-Type": "application/json" }, body: JSON.stringify(corpo)
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error_description || j.msg || "falha");
+    return j;
+  }
+  function aplicar(j, extra) {
+    sessao = Object.assign({}, sessao || {}, extra || {}, {
+      access_token: j.access_token, refresh_token: j.refresh_token,
+      expires_at: Date.now() + (j.expires_in || 3600) * 1000
+    });
+    guardar();
+  }
+  async function token() {
+    if (!sessao) throw new Error("sem sessão");
+    if (Date.now() > sessao.expires_at - 120000) aplicar(await auth("refresh_token", { refresh_token: sessao.refresh_token }));
+    return sessao.access_token;
+  }
+  async function rest(caminho, opcoes = {}) {
+    const t = await token();
+    const r = await fetch(`${URL_SB}/rest/v1/${caminho}`, Object.assign({}, opcoes, {
+      headers: Object.assign({ apikey: CHAVE, Authorization: `Bearer ${t}`, "Content-Type": "application/json" }, opcoes.headers || {})
+    }));
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.status === 204 || r.status === 201 ? null : r.json();
+  }
+
+  // ---------- registro de eventos ----------
+  function registrar(evento, alvo, detalhe) {
+    fila.push({ evento, aba: abaAtual, alvo: alvo ? String(alvo).slice(0, 300) : null,
+      detalhe: detalhe || null, sessao: idSessao, user_agent: navigator.userAgent.slice(0, 300) });
+    if (fila.length >= 20) enviar();
+  }
+  async function enviar(fim) {
+    if (!sessao || !fila.length) return;
+    const lote = fila; fila = [];
+    try {
+      const t = fim ? sessao.access_token : await token();
+      await fetch(`${URL_SB}/rest/v1/sala_eventos`, {
+        method: "POST", keepalive: !!fim,
+        headers: { apikey: CHAVE, Authorization: `Bearer ${t}`, "Content-Type": "application/json", Prefer: "return=minimal" },
+        body: JSON.stringify(lote)
+      });
+    } catch (e) { if (!fim) fila = lote.concat(fila); }
+  }
+  setInterval(() => enviar(), 5000);
+
+  function trocarAba(nova) {
+    if (nova === abaAtual) return;
+    if (abaAtual) registrar("tempo_na_aba", abaAtual, { segundos: Math.round((Date.now() - abaDesde) / 1000) });
+    abaAtual = nova; abaDesde = Date.now();
+    registrar("aba", nova);
+  }
+
+  function descrever(el) {
+    const txt = (el.innerText || el.textContent || el.getAttribute("aria-label") || el.title || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    const partes = [];
+    if (el.id) partes.push("#" + el.id);
+    if (el.dataset && el.dataset.tab) partes.push("aba=" + el.dataset.tab);
+    if (el.dataset && el.dataset.v) partes.push("v=" + el.dataset.v);
+    const grupo = el.closest("[role=group],[role=tablist],[data-grupo],.seg,.chips,section,[id]");
+    const nomeGrupo = grupo && grupo !== el ? (grupo.id || grupo.getAttribute("aria-label") || grupo.className || "") : "";
+    return { texto: txt, chave: partes.join(" "), grupo: String(nomeGrupo).slice(0, 60), tag: el.tagName.toLowerCase() };
+  }
+
+  function instrumentar(doc, win) {
+    const abaAtiva = () => { const b = doc.querySelector('[role=tab][aria-selected="true"]'); return b ? (b.dataset.tab || b.id) : null; };
+    trocarAba(abaAtiva() || "inicio");
+    doc.addEventListener("click", (ev) => {
+      ultimoUso = Date.now();
+      const el = ev.target.closest("button,a,[role=tab],[data-v],[data-tab],summary,tr,[onclick],svg,g,rect,circle,path") || ev.target;
+      const d = descrever(el);
+      registrar("clique", d.texto || d.chave || d.tag, d);
+      setTimeout(() => { const a = abaAtiva(); if (a) trocarAba(a); }, 0);
+    }, true);
+    // passou o mouse/dedo sobre um gráfico: 1 registro por gráfico a cada 15 s
+    const hovers = {};
+    doc.addEventListener("pointerover", (ev) => {
+      const svg = ev.target.closest("svg");
+      if (!svg) return;
+      const dono = svg.closest("[id]");
+      const k = svg.id || (dono && dono.id) || "grafico";
+      const agora = Date.now();
+      if (!hovers[k] || agora - hovers[k] > 15000) { hovers[k] = agora; registrar("viu_grafico", k); }
+    }, true);
+    ["keydown", "scroll", "pointermove", "touchstart"].forEach((t) => doc.addEventListener(t, () => { ultimoUso = Date.now(); }, { passive: true, capture: true }));
+    win.addEventListener("copy", () => registrar("copiou_texto", String(win.getSelection()).slice(0, 120)));
+    win.addEventListener("beforeprint", () => registrar("imprimiu"));
+  }
+
+  // ---------- telas ----------
+  async function abrirSala() {
+    const linhas = await rest("sala_conteudo?id=eq.sala&select=versao,html");
+    if (!linhas || !linhas.length) throw new Error("Conteúdo não liberado para este usuário.");
+    const quadro = $("quadro");
+    quadro.onload = () => {
+      try { instrumentar(quadro.contentDocument, quadro.contentWindow); } catch (e) { registrar("erro", "instrumentar", { msg: String(e) }); }
+    };
+    quadro.srcdoc = linhas[0].html;
+    $("entrar").style.display = "none";
+    $("sala").style.display = "block";
+    $("barra").style.display = "flex";
+    $("verlog").style.display = sessao.admin ? "inline-block" : "none";
+    registrar("abriu_sala", linhas[0].versao, { tela: `${screen.width}x${screen.height}`, idioma: navigator.language });
+    enviar();
+  }
+
+  function sair(motivo) {
+    if (abaAtual) registrar("tempo_na_aba", abaAtual, { segundos: Math.round((Date.now() - abaDesde) / 1000) });
+    registrar("saiu", motivo);
+    enviar(true);
+    sessao = null; guardar();
+    $("quadro").srcdoc = "";
+    $("sala").style.display = "none"; $("barra").style.display = "none"; $("painel").style.display = "none";
+    $("entrar").style.display = "flex";
+    $("senha").value = "";
+    if (motivo === "inatividade") $("erro").textContent = "Sessão encerrada por inatividade. Entre de novo.";
+  }
+
+  $("form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    $("erro").textContent = ""; $("btn").disabled = true;
+    const login = $("login").value.trim().toLowerCase();
+    try {
+      const j = await auth("password", { email: login + DOMINIO, password: $("senha").value });
+      aplicar(j, { login });
+      const eu = await rest(`sala_usuarios?select=login,admin,ativo&user_id=eq.${j.user.id}`);
+      if (!eu || !eu.length || !eu[0].ativo) { sessao = null; guardar(); throw new Error("inativo"); }
+      sessao.admin = !!eu[0].admin; guardar();
+      registrar("login", login);
+      await abrirSala();
+    } catch (e) {
+      $("erro").textContent = e.message === "inativo" ? "Acesso desativado." : (e.message.includes("liberado") ? e.message : "Usuário ou senha incorretos.");
+    } finally { $("btn").disabled = false; }
+  });
+  $("sair").addEventListener("click", () => sair("botao_sair"));
+  window.addEventListener("pagehide", () => { if (sessao) { if (abaAtual) registrar("tempo_na_aba", abaAtual, { segundos: Math.round((Date.now() - abaDesde) / 1000) }); registrar("fechou_ou_saiu_da_pagina"); enviar(true); } });
+  document.addEventListener("visibilitychange", () => { if (sessao) { registrar(document.hidden ? "aba_do_navegador_oculta" : "aba_do_navegador_visivel"); if (document.hidden) enviar(true); } });
+  ["keydown", "pointermove", "touchstart"].forEach((t) => document.addEventListener(t, () => { ultimoUso = Date.now(); }, { passive: true }));
+  setInterval(() => { if (sessao && Date.now() - ultimoUso > INATIVIDADE_MS) sair("inatividade"); }, 30000);
+
+  // ---------- painel de acessos (só admin) ----------
+  let eventos = [];
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const dataBR = (s) => new Date(s).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
+  async function carregarLog() {
+    eventos = await rest("sala_eventos?select=criado_em,login,evento,aba,alvo,detalhe,sessao&order=criado_em.desc&limit=2000");
+    const pessoas = [...new Set(eventos.map((e) => e.login))].sort();
+    const f = $("filtro"), sel = f.value;
+    f.innerHTML = '<option value="">Todos</option>' + pessoas.map((p) => `<option ${p === sel ? "selected" : ""}>${esc(p)}</option>`).join("");
+    desenharLog();
+  }
+  function desenharLog() {
+    const filtro = $("filtro").value;
+    const lista = eventos.filter((e) => !filtro || e.login === filtro);
+    const porPessoa = {};
+    for (const e of eventos) {
+      const p = porPessoa[e.login] = porPessoa[e.login] || { logins: 0, sessoes: new Set(), cliques: 0, ultimo: e.criado_em, abas: {} };
+      p.sessoes.add(e.sessao);
+      if (e.evento === "login") p.logins++;
+      if (e.evento === "clique") p.cliques++;
+      if (e.evento === "tempo_na_aba" && e.detalhe) p.abas[e.alvo] = (p.abas[e.alvo] || 0) + (e.detalhe.segundos || 0);
+    }
+    $("resumo").innerHTML = "<tr><th>Pessoa</th><th>Logins</th><th>Sessões</th><th>Cliques</th><th>Tempo por aba (min)</th><th>Último acesso</th></tr>" +
+      Object.entries(porPessoa).map(([k, p]) => `<tr><td>${esc(k)}</td><td>${p.logins}</td><td>${p.sessoes.size}</td><td>${p.cliques}</td><td>${esc(Object.entries(p.abas).sort((a, b) => b[1] - a[1]).map(([a, s]) => `${a}: ${(s / 60).toFixed(1)}`).join(" · "))}</td><td>${dataBR(p.ultimo)}</td></tr>`).join("");
+    $("eventos").innerHTML = "<tr><th>Quando (Brasília)</th><th>Pessoa</th><th>Evento</th><th>Aba</th><th>O quê</th><th>Detalhe</th></tr>" +
+      lista.map((e) => `<tr><td>${dataBR(e.criado_em)}</td><td>${esc(e.login)}</td><td>${esc(e.evento)}</td><td>${esc(e.aba)}</td><td>${esc(e.alvo)}</td><td>${esc(e.detalhe ? JSON.stringify(e.detalhe) : "")}</td></tr>`).join("");
+  }
+  $("filtro").addEventListener("change", desenharLog);
+  $("verlog").addEventListener("click", async () => { $("painel").style.display = "block"; try { await enviar(); await carregarLog(); } catch (e) { alert("Erro ao carregar: " + e.message); } });
+  $("atualizar").addEventListener("click", () => carregarLog());
+  $("fechar").addEventListener("click", () => { $("painel").style.display = "none"; });
+  $("csv").addEventListener("click", () => {
+    const cab = ["quando_brasilia", "pessoa", "evento", "aba", "alvo", "detalhe", "sessao"];
+    const q = (s) => '"' + String(s == null ? "" : s).replace(/"/g, '""') + '"';
+    const linhas = eventos.map((e) => [dataBR(e.criado_em), e.login, e.evento, e.aba, e.alvo, e.detalhe ? JSON.stringify(e.detalhe) : "", e.sessao].map(q).join(";"));
+    const blob = new Blob(["\ufeff" + cab.join(";") + "\n" + linhas.join("\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "acessos-sala-investidor.csv"; a.click();
+  });
+
+  // retoma a sessão se a página for recarregada na mesma aba
+  try {
+    const s = JSON.parse(sessionStorage.getItem("sala_sessao") || "null");
+    if (s && s.refresh_token) { sessao = s; abrirSala().catch(() => { sessao = null; guardar(); }); }
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>
