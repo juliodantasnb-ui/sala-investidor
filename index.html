@@ -137,7 +137,8 @@
   }
 
   function descrever(el) {
-    const txt = (el.innerText || el.textContent || el.getAttribute("aria-label") || el.title || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    const fonte = el.tagName === "TR" ? (el.querySelector("th,td") || el) : el;
+    const txt = (fonte.innerText || fonte.textContent || el.getAttribute("aria-label") || el.title || "").replace(/\s+/g, " ").trim().slice(0, 80);
     const partes = [];
     if (el.id) partes.push("#" + el.id);
     if (el.dataset && el.dataset.tab) partes.push("aba=" + el.dataset.tab);
